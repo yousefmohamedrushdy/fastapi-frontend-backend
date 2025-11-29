@@ -1,0 +1,5 @@
+fastapi
+uvicorn[standard]
+jinja2
+python-multipart
+sqlite3-binary==0.0.1

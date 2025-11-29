@@ -1,0 +1,11 @@
+services:
+  - type: web
+    name: esp-backend
+    env: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: ./start.sh
+    autoDeploy: true
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.11

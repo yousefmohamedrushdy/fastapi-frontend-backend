@@ -1,0 +1,187 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ESP Data Dashboard</title>
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+  <div class="container">
+    <div class="header">
+      <div class="title">
+        <div class="dot" id="liveDot"></div>
+        <div>
+          <div style="font-weight:700;">ESP Data Dashboard</div>
+          <div class="subtitle">Live temperature feed</div>
+        </div>
+      </div>
+      <div class="subtitle" id="status">Connected</div>
+    </div>
+
+    <div class="live-box">
+      <div class="live-header">Live Temperature</div>
+      <div class="live-value" id="liveTemp">-</div>
+      <div class="live-meta"><span id="liveDevice">-</span> • <span id="liveTime">-</span></div>
+    </div>
+
+    <div class="panel" style="margin-bottom:12px;">
+      <div class="controls">
+        <label>Device <select id="device"></select></label>
+        <label>Limit <input id="limit" type="number" value="50" min="1" max="500"></label>
+        <label class="switch">LED <input type="checkbox" id="ledToggle"><span class="slider"></span></label>
+      </div>
+    </div>
+
+    <div class="cards">
+      <div class="card">
+        <div class="card-title">Devices</div>
+        <div class="card-value" id="deviceCount">0</div>
+      </div>
+      <div class="card">
+        <div class="card-title">Latest Temperature</div>
+        <div class="card-value" id="latestTemp">-</div>
+      </div>
+      <div class="card">
+        <div class="card-title">Last Update</div>
+        <div class="card-value" id="lastUpdate">-</div>
+      </div>
+      <div class="card">
+        <div class="card-title">LED Status</div>
+        <div class="card-value" id="ledStatus">-</div>
+      </div>
+    </div>
+
+    <table>
+      <thead>
+        <tr>
+          <th>ID</th>
+          <th>Device</th>
+          <th>Timestamp</th>
+          <th>Temperature</th>
+        </tr>
+      </thead>
+      <tbody id="tbody"></tbody>
+    </table>
+    <div class="footer">Updating every 1s</div>
+  </div>
+  <script>
+    function wsUrl() {
+      const proto = location.protocol === 'https:' ? 'wss://' : 'ws://';
+      return proto + location.host + '/ws';
+    }
+
+    let ws;
+    let lastMsgTime = 0;
+    function updateActivityIndicator() {
+      const dot = document.getElementById('liveDot');
+      const active = (Date.now() - lastMsgTime) < 5000;
+      if (active) dot.classList.add('active'); else dot.classList.remove('active');
+    }
+    function connectWs() {
+      ws = new WebSocket(wsUrl());
+      ws.onopen = () => { document.getElementById('status').textContent = 'Connected'; };
+      ws.onclose = () => { document.getElementById('status').textContent = 'Disconnected'; setTimeout(connectWs, 2000); };
+      ws.onmessage = (ev) => {
+        const msg = JSON.parse(ev.data);
+        document.getElementById('liveTemp').textContent = String(msg.temperature);
+        document.getElementById('liveDevice').textContent = msg.device_id;
+        const ts = new Date(msg.timestamp);
+        document.getElementById('liveTime').textContent = isNaN(ts) ? msg.timestamp : ts.toLocaleString();
+        document.getElementById('latestTemp').textContent = String(msg.temperature);
+        document.getElementById('lastUpdate').textContent = isNaN(ts) ? msg.timestamp : ts.toLocaleString();
+        lastMsgTime = Date.now();
+        updateActivityIndicator();
+        const deviceSel = document.getElementById('device').value;
+        if (!deviceSel || deviceSel === msg.device_id) {
+          const tbody = document.getElementById('tbody');
+          const tr = document.createElement('tr');
+          tr.innerHTML = `
+            <td>${msg.id}</td>
+            <td>${msg.device_id}</td>
+            <td>${isNaN(ts) ? msg.timestamp : ts.toLocaleString()}</td>
+            <td>${msg.temperature ?? ''}</td>
+          `;
+          tbody.insertBefore(tr, tbody.firstChild);
+          const limit = parseInt(document.getElementById('limit').value || '50');
+          while (tbody.childElementCount > limit) tbody.removeChild(tbody.lastChild);
+        }
+      };
+    }
+    async function loadDevices() {
+      const res = await fetch('/api/devices');
+      const devices = await res.json();
+      const sel = document.getElementById('device');
+      sel.innerHTML = '<option value="">All devices</option>';
+      for (const d of devices) {
+        const opt = document.createElement('option');
+        opt.value = d;
+        opt.textContent = d;
+        sel.appendChild(opt);
+      }
+      document.getElementById('deviceCount').textContent = devices.length;
+      sel.addEventListener('change', () => { load(); loadLedStatus(); syncToggleDesired(); });
+    }
+
+    async function load() {
+      const limit = parseInt(document.getElementById('limit').value || '50');
+      const device = document.getElementById('device').value;
+      const url = device ? `/api/data?limit=${limit}&device_id=${encodeURIComponent(device)}` : `/api/data?limit=${limit}`;
+      const res = await fetch(url);
+      const data = await res.json();
+      const tbody = document.getElementById('tbody');
+      tbody.innerHTML = '';
+      for (const item of data) {
+        const tr = document.createElement('tr');
+        const ts = new Date(item.timestamp);
+        tr.innerHTML = `
+          <td>${item.id}</td>
+          <td>${item.device_id}</td>
+          <td>${isNaN(ts) ? item.timestamp : ts.toLocaleString()}</td>
+          <td>${item.temperature ?? ''}</td>
+        `;
+        tbody.appendChild(tr);
+      }
+      if (data.length > 0) {
+        const latest = data[0];
+        const ts = new Date(latest.timestamp);
+        document.getElementById('latestTemp').textContent = String(latest.temperature);
+        document.getElementById('lastUpdate').textContent = isNaN(ts) ? latest.timestamp : ts.toLocaleString();
+      } else {
+        document.getElementById('latestTemp').textContent = '-';
+        document.getElementById('lastUpdate').textContent = '-';
+      }
+    }
+
+    setInterval(load, 1000);
+    setInterval(updateActivityIndicator, 1000);
+    window.addEventListener('load', () => { loadDevices(); load(); connectWs(); });
+    document.getElementById('ledToggle').addEventListener('change', async (e) => {
+      const device = document.getElementById('device').value;
+      if (!device) { e.target.checked = false; return; }
+      const on = e.target.checked;
+      await fetch('/api/led/set', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ device_id: device, on }) });
+      await loadLedStatus();
+    });
+
+    async function loadLedStatus() {
+      const device = document.getElementById('device').value;
+      if (!device) { document.getElementById('ledStatus').textContent = '-'; return; }
+      const res = await fetch(`/api/led/status?device_id=${encodeURIComponent(device)}`);
+      const st = await res.json();
+      document.getElementById('ledToggle').checked = !!st.desired_on;
+      document.getElementById('ledStatus').textContent = st.actual_on ? 'On' : 'Off';
+    }
+
+    async function syncToggleDesired() {
+      const device = document.getElementById('device').value;
+      if (!device) { document.getElementById('ledToggle').checked = false; return; }
+      const res = await fetch(`/api/led/desired?device_id=${encodeURIComponent(device)}`);
+      const st = await res.json();
+      document.getElementById('ledToggle').checked = !!st.on;
+    }
+
+    setInterval(loadLedStatus, 1000);
+  </script>
+</body>
+</html>
